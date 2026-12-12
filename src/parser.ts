@@ -56,6 +56,8 @@ import {
   markCacheDirty,
   markProviderComplete,
   monthScopeForRange,
+  noteCacheEviction,
+  noteCacheReplacement,
   type CacheLoadScope,
   reconcileFile,
   saveCache,
@@ -2515,6 +2517,7 @@ async function scanProjectDirs(
       filesParsedFromSource++
       // Marked here, not after the re-parse: an unreadable file `continue`s out
       // below, and the deletion would otherwise live only in memory.
+      if (!append) noteCacheReplacement(diskCache, 'claude', filePath, section.files[filePath])
       delete section.files[filePath]
       markCacheDirty(diskCache, 'claude', filePath)
 
@@ -2734,10 +2737,12 @@ async function scanProjectDirs(
       if (wslStatus === 'not-wsl' && dirs.length === 0) continue
       delete section.files[cachedPath]
       markCacheDirty(diskCache, 'claude', cachedPath)
+      noteCacheEviction(diskCache, 'claude', cachedPath, 'source-gone')
     }
     for (const [cachedPath, stub] of stubs ?? []) {
       if (allDiscoveredFiles.has(cachedPath) || stub.hasPr || dirs.length === 0) continue
       evictCacheStub(diskCache, 'claude', cachedPath)
+      noteCacheEviction(diskCache, 'claude', cachedPath, 'source-gone')
     }
   }
 
@@ -3729,6 +3734,10 @@ function getOrCreateProviderSection(cache: SessionCache, provider: string): Prov
       if (!existsSync(path)) section.files[path] = file
     }
   }
+  // What the new section leaves behind of a gone source is the last copy.
+  for (const path of Object.keys(existing?.files ?? {})) {
+    if (!section.files[path] && !existsSync(path)) noteCacheEviction(cache, provider, path, 'fingerprint-change')
+  }
   cache.providers[provider] = section
   markCacheDirty(cache, provider)
   return section
@@ -4293,6 +4302,7 @@ export async function parseProviderSources(
       // that pruned-away data is preserved for monotonic monthly totals.
       const priorEntry = section.files[source.path]
       if (!(source.durable ?? provider.durableSources) && !clearedPaths.has(source.path)) {
+        noteCacheReplacement(diskCache, providerName, source.path, priorEntry)
         delete section.files[source.path]
         markCacheDirty(diskCache, providerName, source.path)
         clearedPaths.add(source.path)
@@ -4611,11 +4621,13 @@ export async function parseProviderSources(
       }
       delete section.files[cachedPath]
       markCacheDirty(diskCache, providerName, cachedPath)
+      noteCacheEviction(diskCache, providerName, cachedPath, 'source-gone')
     }
     // Never a WSL path (those always load in full).
     for (const [cachedPath] of stubs ?? []) {
       if (allDiscoveredFiles.has(cachedPath) || sources.length === 0) continue
       evictCacheStub(diskCache, providerName, cachedPath)
+      noteCacheEviction(diskCache, providerName, cachedPath, 'source-gone')
     }
   }
   if (evictedCodexResultCache && !holdWrites) await flushCodexCache()
@@ -4639,6 +4651,7 @@ export async function parseProviderSources(
       if (!allDiscoveredFiles.has(cachedPath) && newestTs > 0 && newestTs < cutoffMs) {
         delete section.files[cachedPath]
         markCacheDirty(diskCache, providerName, cachedPath)
+        noteCacheEviction(diskCache, providerName, cachedPath, 'durable-age-out')
       } else if (!allDiscoveredFiles.has(cachedPath) && !cachedFile.retainedSince && !['offline', 'disabled'].includes(classifyWslCachePath(cachedPath, wslHomesForOrphans))) {
         cachedFile.retainedSince = dateKey(new Date().toISOString())
         markCacheDirty(diskCache, providerName, cachedPath)
